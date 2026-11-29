@@ -566,8 +566,10 @@ function mergeChunkAnalyses(chunkResults, options = {}) {
           ? 'unverified_baseline'
           : targetPromptVersion === 'v2'
           ? 'unverified_candidate'
+          : partialResult
+          ? 'partially_verified_by_stage4'
           : 'verified_by_stage4',
-      verified: targetPromptVersion === 'v3',
+      verified: targetPromptVersion === 'v3' && !partialResult,
       unsupportedClaimsRemoved: totalUnsupportedRemoved,
       auditNotes: [
         ...new Set([

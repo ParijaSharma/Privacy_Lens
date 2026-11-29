@@ -635,6 +635,10 @@ function renderAnalysisResults(responseData, renderOptions = {}) {
     bannerClass = 'banner-verified';
     badgeClass = 'badge-verified';
     statusLabel = 'V3: Verified by Stage 4';
+  } else if (verStatus === 'partially_verified_by_stage4') {
+    bannerClass = 'banner-candidate';
+    badgeClass = 'badge-candidate';
+    statusLabel = 'V3: Partially Verified (Incomplete Chunks)';
   } else if (verStatus === 'unverified_candidate' || version === 'V2') {
     bannerClass = 'banner-candidate';
     badgeClass = 'badge-candidate';
@@ -1148,17 +1152,25 @@ async function refreshHistoryUI() {
     );
 
     const vUpper = (entry.promptVersion || 'v3').toUpperCase();
+    const isPartialVer = entry.verificationStatus === 'partially_verified_by_stage4';
     const tagClass =
       entry.verified
         ? 'tag-verified'
-        : vUpper === 'V2'
+        : vUpper === 'V2' || isPartialVer
           ? 'tag-candidate'
           : 'tag-baseline';
+    const tagLabel = entry.verified
+      ? 'Verified'
+      : isPartialVer
+        ? 'Partial'
+        : vUpper === 'V2'
+          ? 'Candidate'
+          : 'Baseline';
     topRow.appendChild(
       createEl(
         'span',
         `version-meta-tag ${tagClass}`,
-        `${vUpper} • ${entry.verified ? 'Verified' : vUpper === 'V2' ? 'Candidate' : 'Baseline'}`
+        `${vUpper} • ${tagLabel}`
       )
     );
     itemEl.appendChild(topRow);

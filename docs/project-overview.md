@@ -23,26 +23,26 @@ Internet users routinely accept lengthy, complex privacy policies and terms of s
 
 ---
 
-## 3. Core Outputs of PrivacyLens (Target System)
+## 3. Core Outputs of PrivacyLens (Implemented System)
 
-When full policy analysis is connected in upcoming development phases, PrivacyLens will generate:
-1. **Simple, Understandable Summary** — A concise executive overview written for everyday internet users.
+PrivacyLens generates:
+1. **Simple, Understandable Summary** — A concise executive overview and key takeaways written for everyday internet users.
 2. **Data Collection Breakdown** — Clear listing of personal, device, and behavioral data collected.
 3. **Data Usage Explanations** — Plain-language explanation of why data is collected and how it is used.
-4. **Third-Party Data Sharing** — Transparency into advertising partners, analytics providers, affiliates, or data brokers.
+4. **Third-Party Data Sharing** — Transparency into advertising partners, analytics providers, affiliates, or service providers.
 5. **Data Retention & User Rights** — Information on storage duration, account deletion, data export, and opt-out controls.
-6. **Potentially Risky or Unclear Clauses** — Identification of clauses requiring user attention, accompanied by a clear explanation of *why* each clause is notable.
-7. **Supporting Policy Excerpts** — Verbatim quotes from the original policy supporting every key finding, alongside explicit reporting of any missing information.
+6. **Potentially Risky or Unclear Clauses** — Identification of clauses requiring user attention (`Explicitly Stated Term` vs. `Potentially Concerning / Broad Wording`), accompanied by a clear explanation of *why* each clause is notable.
+7. **Supporting Policy Excerpts** — Verbatim quotes from the original policy supporting every key finding, alongside explicit `"Not specified"` reporting of any missing information.
 
 ---
 
 ## 4. Prompt Engineering Research Contribution
 
-Rather than building a wrapper around a single generic prompt, PrivacyLens investigates how structured prompt engineering improves reliability, evidence grounding, and hallucination resistance across three major LLM providers (**OpenAI ChatGPT**, **Google Gemini**, and **Anthropic Claude**):
+Rather than building a wrapper around a single generic prompt, PrivacyLens investigates how structured prompt engineering improves reliability, evidence grounding, and hallucination resistance using a local-first AI architecture (**Ollama `qwen2.5:3b`** primary at `num_ctx: 8192`, with optional manual **Google Gemini `gemini-2.5-flash`** selection):
 
-- **V1 (Baseline Single-Prompt):** Evaluates the original Milestone 1 single-pass instruction prompt.
-- **V2 (Chained Prompting):** Separates verbatim clause extraction/classification from plain-language explanation.
-- **V3 (Chained Prompting + Independent Verification):** Adds an independent verification stage that audits generated claims and excerpts against the source document to eliminate unsupported claims.
+- **V1 (Baseline Single-Prompt):** Evaluates the original Milestone 1 single-pass instruction prompt with deterministic post-hoc structural normalization.
+- **V2 (Chained Prompting):** Separates verbatim clause extraction/classification (Stage 1) and structured privacy/risk mapping (Stage 2) from plain-language candidate synthesis (Stage 3).
+- **V3 (Chained Prompting + Grounding & Verification Auditor):** Adds a fourth verification stage (Stage 4, running as a separate verification pass on the same underlying model) that audits generated claims, verbatim excerpts, and missing-information explanations against the source document to eliminate unsupported claims.
 
 ---
 

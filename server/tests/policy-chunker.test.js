@@ -379,6 +379,26 @@ async function runTests() {
     assert.ok(typeof res.chunking.warning === 'string' && res.chunking.warning.includes('Partial result'));
   });
 
+  test('12. [Mocked LLM] Partial V3 result is never marked as fully verified (verified=false)', async () => {
+    const longText = makeLongPolicy(24000);
+    const uniqueMarker = 'UNIQUE_FAIL_MARKER_V3_CHUNK2';
+    const injected = longText.slice(0, 14000) + ` ${uniqueMarker} ` + longText.slice(14000);
+    const provider = new MockChunkProvider({ failOnCallSubstring: uniqueMarker });
+    const res = await runPromptAnalysis({
+      policyText: injected,
+      promptVersion: 'v3',
+      provider,
+      options: { maxChunkRetries: 1 }
+    });
+    assert.strictEqual(res.chunking.chunked, true);
+    assert.strictEqual(res.chunking.partialResult, true);
+    assert.strictEqual(res.analysis.verificationAudit.verified, false);
+    assert.strictEqual(
+      res.analysis.verificationAudit.verificationStatus,
+      'partially_verified_by_stage4'
+    );
+  });
+
   let passed = 0;
   for (const t of tests) {
     await t.fn();

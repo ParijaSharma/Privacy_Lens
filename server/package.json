@@ -5,7 +5,9 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js"
+    "dev": "nodemon src/server.js",
+    "test": "node tests/policy-chunker.test.js && node tests/storage-manager.test.js && node tests/backend-and-extractor.test.js",
+    "test:live": "node tests/live-ollama.test.js"
   },
   "keywords": [
     "privacylens",

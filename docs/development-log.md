@@ -197,4 +197,4 @@
    - Raised `MAX_EXTRACTION_LENGTH` to `178,000` (`extractor.js`) and `MAX_POLICY_CHARS` / `CLIENT_TIMEOUT_MS` to `180,000` / `600,000` ms (`popup.js`, `popup.html`).
    - Added `requestId` generation, live `GET /api/analyze/progress/:requestId` polling (`Chunk X of N` + progress bar), partial-result warning banner, and persistent `chunking` metadata in `storage-manager.js`.
 5. **Automated Test Suites (`server/tests/`):**
-   - Added `server/tests/policy-chunker.test.js` (`11/11` passing: 7 unit tests + 4 mocked-LLM orchestration tests) and `server/tests/storage-manager.test.js` (`14/14` passing).
+   - Added `server/tests/policy-chunker.test.js` (`12/12` passing: 7 unit tests + 5 mocked-LLM orchestration tests including partial V3 verification safeguard), `server/tests/storage-manager.test.js` (`14/14` passing), `server/tests/backend-and-extractor.test.js` (`12/12` passing: Express health/analyze validation, CORS, malformed AI JSON/schema rejection, V1 normalizer, DOM extractor, and XSS-safe popup audit), and `server/tests/live-ollama.test.js` (`5/5` passing against live local Ollama `qwen2.5:3b`).

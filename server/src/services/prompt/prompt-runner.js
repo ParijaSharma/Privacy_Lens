@@ -1183,13 +1183,19 @@ async function runPromptAnalysis(params = {}) {
       'stage4_independent_verification'
     );
 
+    const isPartialV3 = failedChunkIndices.length > 0;
+    if (isPartialV3) {
+      stage4Verified.verificationAudit.verified = false;
+      stage4Verified.verificationAudit.verificationStatus = 'partially_verified_by_stage4';
+    }
+
     // Preserve merge & partial-result audit notes in the verified output
     const extraAuditNotes = [
       `Whole-policy Stage 4 verification completed across ${successfulChunks.length} of ${totalChunks} chunks (${mergedResult.deduplicatedCount} duplicates removed, ${mergedResult.reconciledMissingCount} missing-topic markers reconciled).`
     ];
-    if (failedChunkIndices.length > 0) {
+    if (isPartialV3) {
       extraAuditNotes.push(
-        `Partial result warning: ${failedChunkIndices.length} of ${totalChunks} chunks failed (${failedChunkIndices.join(', ')}).`
+        `Partial result warning: ${failedChunkIndices.length} of ${totalChunks} chunks failed (${failedChunkIndices.join(', ')}). Marked as partially verified (verified=false) because the complete policy could not be analyzed.`
       );
     }
     stage4Verified.verificationAudit.auditNotes = [

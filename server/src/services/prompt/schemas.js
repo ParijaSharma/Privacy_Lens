@@ -30,7 +30,8 @@ const clauseClassificationEnum = z.enum([
 const verificationStatusEnum = z.enum([
   'unverified_baseline',
   'unverified_candidate',
-  'verified_by_stage4'
+  'verified_by_stage4',
+  'partially_verified_by_stage4'
 ]);
 
 /**

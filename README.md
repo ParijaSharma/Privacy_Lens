@@ -111,9 +111,10 @@ To maintain strict academic transparency, PrivacyLens clearly distinguishes betw
 
 ### 3.1 Implemented Functionality (Active & Runnable Today)
 - **Chrome Extension & Persistent Local History (`extension/`):** Manifest V3 (`v0.2.0`) extension with minimal permissions (`activeTab`, `scripting`, `storage`; no `<all_urls>`), DOM policy text extractor (`content/extractor.js`, up to `178,000` chars), V1/V2/V3 prompt selector, live chunk progress polling (`Chunk X of N`), partial-result warning banners, safe DOM result rendering (`document.createElement` + `textContent`), automatic URL-keyed result restoration (`popup/storage-manager.js`), and a 20-entry local history manager (`chrome.storage.local`) storing chunking metadata.
-- **Express Backend & Multi-Chunk Prompt Orchestrator (`server/`):** Node.js/Express API bound to `localhost:3000` with `helmet` security headers, origin-restricted `cors` for Chrome extensions, `zod` request validation (up to `180,000` chars, `600s` route timeout), token-aware policy chunking (`services/prompt/policy-chunker.js`), multi-chunk V1/V2/V3 orchestration with whole-policy V3 Stage 4 verification (`services/prompt/prompt-runner.js`), `GET /api/health`, `POST /api/analyze`, and `GET /api/analyze/progress/:requestId` (`routes/analyze.routes.js`).
+- **Express Backend & Multi-Chunk Prompt Orchestrator (`server/`):** Node.js/Express API bound to `localhost:3000` with `helmet` security headers, origin-restricted `cors` for Chrome extensions, `zod` request validation (up to `180,000` chars, `600s` route timeout), token-aware policy chunking (`services/prompt/policy-chunker.js`), multi-chunk V1/V2/V3 orchestration with whole-policy V3 Stage 4 verification and partial-result verification safeguards (`services/prompt/prompt-runner.js`), `GET /api/health`, `POST /api/analyze`, and `GET /api/analyze/progress/:requestId` (`routes/analyze.routes.js`).
 - **Local-First AI Layer (`server/src/services/ai/`):** Primary `OllamaProvider` (`ollama.provider.js`, `qwen2.5:3b` at `http://localhost:11434`, `num_ctx: 8192`) and optional manual fallback `GeminiProvider` (`gemini.provider.js`, `gemini-2.5-flash` via `@google/genai`), with zero automatic fallback to cloud APIs when local mode is selected.
-- **Prompt Engineering Core (`prompts/`):** Complete specifications for **Prompt V1 (`baseline-v1.md`)**, **Prompt V2 (`chained-v2.md` — 3-stage sequential chain)**, **Prompt V3 (`verified-v3.md` — 4-stage pipeline with Stage 4 grounding/accuracy auditor running on the same underlying model)**, and the canonical `PrivacyLensUnifiedAnalysis` JSON schema (`prompt-workflow.md`).
+- **Prompt Engineering Core (`prompts/`):** Complete specifications for **Prompt V1 (`baseline-v1.md`)**, **Prompt V2 (`chained-v2.md` — 3-stage sequential chain)**, **Prompt V3 (`verified-v3.md` — 4-stage pipeline with Stage 4 grounding/accuracy auditor running as a separate verification pass on the same underlying model)**, and the canonical `PrivacyLensUnifiedAnalysis` JSON schema (`prompt-workflow.md`).
+- **Automated Verification Suites (`server/tests/`):** 43 automated tests across `policy-chunker.test.js` (`12/12`), `storage-manager.test.js` (`14/14`), `backend-and-extractor.test.js` (`12/12`), and `live-ollama.test.js` (`5/5` live Ollama `qwen2.5:3b` tests covering health, V1, V2, V3, and multi-chunk long-policy execution).
 - **10-Metric Evaluation Framework & Reproducible Dataset Scripts (`evaluation/`, `scripts/`):** Detailed `0–2` scoring rubric (**M1–M10**), evaluation protocol, pre-registered experimental design, 4-scorer calibration guides, and Python scripts (`prepare-evaluation-dataset.py` and `verify-evaluation-partitions.py`) processing the 100-platform corpus into 718 usable clause test cases (`580` consensus clauses) across disjoint calibration (`10` clauses) and held-out evaluation (`498` English / `570` multilingual) partitions.
 
 ### 3.2 Pending Academic Evaluation Milestones (Milestone 2 / Milestone 3)
@@ -209,25 +210,31 @@ Privacy_Lens/
 |   |-- package-lock.json                       # Deterministic dependency lockfile
 |   |-- .env.example                            # Safe environment variable template (Ollama default)
 |   |-- src/
-|       |-- server.js                           # HTTP server entry point (localhost:3000)
-|       |-- app.js                              # Express app, Helmet, CORS, routes
-|       |-- config/
-|       |   |-- env.js                          # dotenv loader & Zod validation schema
-|       |-- routes/
-|       |   |-- health.routes.js                # GET /api/health endpoint (Ollama & provider readiness)
-|       |   |-- analyze.routes.js               # POST /api/analyze endpoint (rate limit, validation, runner)
-|       |-- middleware/
-|       |   |-- error-handler.js                # 404 & global JSON error middleware
-|       |-- services/
-|           |-- ai/
-|           |   |-- provider-interface.js       # Abstract BaseAIProvider contract
-|           |   |-- ollama.provider.js          # Primary Local Ollama provider (qwen2.5:3b)
-|           |   |-- gemini.provider.js          # Optional manual Google GenAI provider (gemini-2.5-flash)
-|           |   |-- openai.provider.js          # OpenAI SDK adapter foundation
-|           |   |-- claude.provider.js          # Anthropic SDK adapter foundation
-|           |-- prompt/
-|               |-- schemas.js                  # Zod schemas & JSON schema blocks for Stages 1-4 & V1
-|               |-- prompt-runner.js            # V1/V2/V3 multi-stage prompt orchestrator
+|   |   |-- server.js                           # HTTP server entry point (localhost:3000)
+|   |   |-- app.js                              # Express app, Helmet, CORS, routes
+|   |   |-- config/
+|   |   |   |-- env.js                          # dotenv loader & Zod validation schema
+|   |   |-- routes/
+|   |   |   |-- health.routes.js                # GET /api/health endpoint (Ollama & provider readiness)
+|   |   |   |-- analyze.routes.js               # POST /api/analyze & GET /api/analyze/progress/:requestId
+|   |   |-- middleware/
+|   |   |   |-- error-handler.js                # 404 & global JSON error middleware
+|   |   |-- services/
+|   |       |-- ai/
+|   |       |   |-- provider-interface.js       # Abstract BaseAIProvider contract
+|   |       |   |-- ollama.provider.js          # Primary Local Ollama provider (qwen2.5:3b)
+|   |       |   |-- gemini.provider.js          # Optional manual Google GenAI provider (gemini-2.5-flash)
+|   |       |   |-- openai.provider.js          # OpenAI SDK adapter foundation
+|   |       |   |-- claude.provider.js          # Anthropic SDK adapter foundation
+|   |       |-- prompt/
+|   |           |-- policy-chunker.js           # Token-aware policy chunker, deduplicator & merger
+|   |           |-- schemas.js                  # Zod schemas & JSON schema blocks for Stages 1-4 & V1
+|   |           |-- prompt-runner.js            # V1/V2/V3 multi-stage & multi-chunk prompt orchestrator
+|   |-- tests/
+|       |-- policy-chunker.test.js              # 12 unit & mocked-LLM chunking/orchestration tests
+|       |-- storage-manager.test.js             # 14 local storage, URL normalization & history tests
+|       |-- backend-and-extractor.test.js       # 12 Express route, provider, schema & DOM extractor tests
+|       |-- live-ollama.test.js                 # 5 live Ollama qwen2.5:3b end-to-end tests
 |
 |-- prompts/                                    # Prompt Engineering Core (Phase 2)
 |   |-- README.md                               # Prompt workspace overview
@@ -347,7 +354,25 @@ Prompt engineering is the primary academic contribution of PrivacyLens. All prom
      - **Stage 2 (Structured Privacy & Clause Analysis):** Maps collected data to purposes, structures third-party sharing and user rights, and distinguishes `Explicitly Stated Term` from `Potentially Concerning / Broad Wording`.
      - **Stage 3 (Plain-Language Synthesis):** Produces an accessible plain-language report marked explicitly as an **unverified candidate** (`verificationStatus: "unverified_candidate"`, `verified: false`).
 3. **Prompt V3 — Verified Analysis ([`prompts/versions/verified-v3.md`](./prompts/versions/verified-v3.md)):**
-   - Builds on V2 by adding **Stage 4 (Independent Accuracy & Grounding Auditor)**, which independently checks every factual claim, every `supportingExcerpt`, and every `missingInformation` explanation against `<UNTRUSTED_POLICY_TEXT>`, removing unsupported claims and enforcing the 4-way epistemic distinction (`verificationStatus: "verified_by_stage4"`, `verified: true`).
+   - Builds on V2 by adding **Stage 4 (Grounding & Accuracy Auditor)**, a separate verification stage executed on the same underlying model, which checks every factual claim, every `supportingExcerpt`, and every `missingInformation` explanation against `<UNTRUSTED_POLICY_TEXT>`, removing unsupported claims and enforcing the 4-way epistemic distinction (`verificationStatus: "verified_by_stage4"`, `verified: true`). If any chunk fails in a multi-chunk V3 run, the result is marked `verificationStatus: "partially_verified_by_stage4"` with `verified: false` so partial results are never misrepresented as fully verified.
+
+### 9.1 Long-Policy Handling & Automatic Chunking (`policy-chunker.js`)
+- **Short-Policy Fast Path (`<= 12,000` characters):** Policies up to `12,000` characters execute in a single pass with zero chunking overhead (`chunked: false`).
+- **Token-Aware Splitting (`> 12,000` to `180,000` characters):** Long policies are split along paragraph, section, or sentence boundaries into chunks targeting `10,500` characters (`12,000` max) with a `500`-character boundary overlap so every model call fits comfortably within local Ollama's `8,192`-token context window on a 4 GB VRAM GPU.
+- **Deduplication & Global Missing-Information Reconciliation:** Findings across chunks are merged and deduplicated (`deduplicatedCount`), and any privacy topic specified in one chunk is automatically removed from global `missingInformation` (`reconciledMissingCount`).
+- **Partial-Result Safeguards:** Each chunk is retried once on transient failure. If a chunk still fails while other chunks succeed, completed findings are preserved with a clear partial-result warning (`partialResult: true`) and never marked as fully verified.
+
+### 9.2 Automated Test Verification (`server/tests/`)
+Run the complete unit, mocked-LLM, and backend integration test suite (`38` tests):
+```powershell
+Set-Location -Path ".\server"
+npm test
+```
+Run the live Ollama (`qwen2.5:3b`) end-to-end verification suite (`5` live tests covering `/api/health`, V1, V2, V3, and multi-chunk long-policy analysis):
+```powershell
+Set-Location -Path ".\server"
+npm run test:live
+```
 
 ---
 
@@ -388,8 +413,8 @@ Our evaluation framework in [`evaluation/`](./evaluation/README.md) is built aro
 - **Persistent Results & Local History (`chrome.storage.local`):** Implemented in `extension/popup/storage-manager.js`. Completed V1/V2/V3 results are automatically saved to `chrome.storage.local` (`privacylens_analysis_history`) using normalized URL keys, automatically restored when reopening the popup or returning to an analyzed website (`0` AI calls), and managed through a 20-entry **History (`N`)** view with offline report viewing, individual deletion, confirmed **Clear All**, quota auto-pruning, and interrupted-session handling.
 - **Known Technical Limitations:**
   1. Closing the Chrome extension popup while an HTTP `fetch` request is still in progress interrupts that in-flight request (reopening restores any previous completed result and notifies the user).
-  2. Local context length is capped at `8,192` tokens (`58,000` characters extracted) to preserve 100% GPU offloading on 4 GB VRAM GPUs.
-  3. In Prompt V3, Stage 4 (Independent Accuracy & Grounding Auditor) runs as a fresh verification pass on the same local `qwen2.5:3b` model (`temperature: 0.1`).
+  2. Each individual Ollama model call uses an `8,192`-token context window (`num_ctx: 8192`) to preserve 100% GPU offloading on 4 GB VRAM GPUs; policies longer than `12,000` characters (up to `180,000` characters) are automatically processed via token-aware multi-chunk orchestration (`10,500`-char target chunks with `500`-char overlap), which increases wall-clock analysis latency proportionally to the number of chunks.
+  3. In Prompt V3, Stage 4 (Grounding & Accuracy Auditor) runs as a separate verification pass on the same underlying model (`qwen2.5:3b` by default) rather than a separate second model family.
 
 ---
 

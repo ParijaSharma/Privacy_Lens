@@ -286,7 +286,7 @@
     wasTruncated,
     extractedText: finalText,
     message: wasTruncated
-      ? `Extracted ${finalText.length.toLocaleString()} characters from ${bestSelector} (truncated from ${originalCharCount.toLocaleString()} characters to fit the 60,000-character limit).`
+      ? `Extracted ${finalText.length.toLocaleString()} characters from ${bestSelector} (truncated from ${originalCharCount.toLocaleString()} characters to fit the ${MAX_EXTRACTION_LENGTH.toLocaleString()}-character limit).`
       : `Extracted ${finalText.length.toLocaleString()} characters of readable text from ${bestSelector}.`
   };
 })();
