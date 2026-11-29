@@ -9,8 +9,37 @@ const { formatSafeValidationIssues } = require('../services/prompt/schemas');
 const router = express.Router();
 
 const MIN_POLICY_TEXT_LENGTH = 40;
-const MAX_POLICY_TEXT_LENGTH = 60000;
-const ROUTE_SOCKET_TIMEOUT_MS = 240000; // 4 minutes (supports up to 4 sequential 60s stages)
+const MAX_POLICY_TEXT_LENGTH = 180000;
+const ROUTE_SOCKET_TIMEOUT_MS = 600000; // 10 minutes (supports multi-chunk V2/V3 runs)
+const PROGRESS_TTL_MS = 15 * 60 * 1000;
+
+/**
+ * In-memory progress store keyed by client-provided `requestId`.
+ */
+const analysisProgressStore = new Map();
+
+function pruneExpiredProgress() {
+  const now = Date.now();
+  for (const [reqId, entry] of analysisProgressStore.entries()) {
+    if (now >= entry.expiresAt) {
+      analysisProgressStore.delete(reqId);
+    }
+  }
+}
+
+function setProgressState(requestId, progressPayload) {
+  if (!requestId) {
+    return;
+  }
+  if (analysisProgressStore.size > 200) {
+    pruneExpiredProgress();
+  }
+  analysisProgressStore.set(requestId, {
+    ...progressPayload,
+    requestId,
+    expiresAt: Date.now() + PROGRESS_TTL_MS
+  });
+}
 
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_MAX_REQUESTS = 15; // 15 requests per 10 minutes per IP
@@ -143,9 +172,46 @@ const analyzeRequestSchema = z
           invalid_type_error: 'pageMetadata must be an object.'
         }
       )
+      .optional(),
+    requestId: z
+      .string({
+        invalid_type_error: 'requestId must be a string.'
+      })
+      .trim()
+      .min(1)
+      .max(100, 'requestId must not exceed 100 characters.')
       .optional()
   })
   .strict();
+
+/**
+ * GET /api/analyze/progress/:requestId
+ * Returns live chunk and stage progress for an active or recently completed analysis.
+ */
+router.get('/analyze/progress/:requestId', (req, res) => {
+  pruneExpiredProgress();
+  const requestId = typeof req.params.requestId === 'string' ? req.params.requestId.trim() : '';
+  if (!requestId || !analysisProgressStore.has(requestId)) {
+    return res.status(404).json({
+      success: false,
+      application: 'PrivacyLens',
+      error: {
+        code: 'PROGRESS_NOT_FOUND',
+        message: 'No progress record found for the specified requestId.'
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  const record = analysisProgressStore.get(requestId);
+  const { expiresAt: _expiresAt, ...safeProgress } = record;
+  return res.status(200).json({
+    success: true,
+    application: 'PrivacyLens',
+    data: safeProgress,
+    timestamp: new Date().toISOString()
+  });
+});
 
 /**
  * POST /api/analyze
@@ -194,7 +260,7 @@ router.post('/analyze', analyzeRateLimiter, async (req, res) => {
     });
   }
 
-  const { policyText, promptVersion, provider, pageMetadata } = parsedReq.data;
+  const { policyText, promptVersion, provider, pageMetadata, requestId } = parsedReq.data;
 
   // Check provider implementation & configuration status
   // Strict Local-First Policy: NEVER silently fall back from Ollama to Gemini
@@ -232,11 +298,28 @@ router.post('/analyze', analyzeRateLimiter, async (req, res) => {
 
   const requestStartTime = Date.now();
 
+  if (requestId) {
+    setProgressState(requestId, {
+      phase: 'starting',
+      chunked: false,
+      currentChunk: 0,
+      totalChunks: 0,
+      completedChunks: 0,
+      failedChunks: 0,
+      stageName: 'initializing',
+      message: 'Starting policy analysis...',
+      updatedAt: new Date().toISOString()
+    });
+  }
+
   try {
     const result = await runPromptAnalysis({
       policyText,
       promptVersion,
-      provider: activeProviderInstance
+      provider: activeProviderInstance,
+      onProgress: requestId
+        ? (progress) => setProgressState(requestId, progress)
+        : undefined
     });
 
     const totalDurationMs = Date.now() - requestStartTime;
@@ -262,10 +345,29 @@ router.post('/analyze', analyzeRateLimiter, async (req, res) => {
           totalTokens: result.totalUsage.totalTokens
         },
         stages: result.stages,
+        chunking: result.chunking || {
+          chunked: false,
+          totalChunks: 1,
+          completedChunks: 1,
+          failedChunks: 0,
+          failedChunkIndices: [],
+          partialResult: false,
+          deduplicatedCount: 0,
+          reconciledMissingCount: 0,
+          warning: null
+        },
         pageMetadata: pageMetadata || null
       }
     });
   } catch (err) {
+    if (requestId) {
+      setProgressState(requestId, {
+        phase: 'failed',
+        stageName: err.stage || 'error',
+        message: err.message || 'Analysis failed.',
+        updatedAt: new Date().toISOString()
+      });
+    }
     const statusCode =
       typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
         ? err.statusCode

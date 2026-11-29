@@ -19,10 +19,12 @@
 const API_BASE_URL = 'http://localhost:3000';
 const HEALTH_ENDPOINT = `${API_BASE_URL}/api/health`;
 const ANALYZE_ENDPOINT = `${API_BASE_URL}/api/analyze`;
+const PROGRESS_ENDPOINT_BASE = `${API_BASE_URL}/api/analyze/progress`;
 
 const MIN_POLICY_CHARS = 40;
-const MAX_POLICY_CHARS = 60000;
-const CLIENT_TIMEOUT_MS = 240000; // 4 minutes to match backend multi-stage socket timeout
+const MAX_POLICY_CHARS = 180000;
+const CLIENT_TIMEOUT_MS = 600000; // 10 minutes to match backend multi-chunk socket timeout
+const PROGRESS_POLL_INTERVAL_MS = 900;
 
 const storage =
   typeof window !== 'undefined' && window.PrivacyLensStorage
@@ -73,6 +75,8 @@ const loadingSpinner = document.getElementById('loading-spinner');
 const feedbackTitle = document.getElementById('feedback-title');
 const elapsedTimerEl = document.getElementById('elapsed-timer');
 const feedbackMessage = document.getElementById('feedback-message');
+const chunkProgressBar = document.getElementById('chunk-progress-bar');
+const chunkProgressFill = document.getElementById('chunk-progress-fill');
 const stageTimelineEl = document.getElementById('stage-timeline');
 const feedbackDetails = document.getElementById('feedback-details');
 const resultsContainer = document.getElementById('results-container');
@@ -80,6 +84,7 @@ const resultsContainer = document.getElementById('results-container');
 // Runtime State
 let isAnalyzing = false;
 let elapsedInterval = null;
+let progressPollInterval = null;
 let cachedExtraction = null;
 let currentTabUrl = '';
 let activeRenderedEntry = null;
@@ -658,6 +663,13 @@ function renderAnalysisResults(responseData, renderOptions = {}) {
       ? `Local AI: Ollama • Model: Qwen2.5 3B (${rawModelName})`
       : `Cloud Fallback: Google Gemini • Model: ${rawModelName}`;
 
+  const chunkMeta =
+    responseData.chunking && responseData.chunking.chunked
+      ? ` • ${responseData.chunking.completedChunks}/${responseData.chunking.totalChunks} chunks (${
+          responseData.chunking.deduplicatedCount || 0
+        } dupes removed)`
+      : '';
+
   const modelMetaLine = createEl(
     'div',
     'banner-meta-line',
@@ -669,9 +681,19 @@ function renderAnalysisResults(responseData, renderOptions = {}) {
       typeof verAudit.unsupportedClaimsRemoved === 'number' && isVerified
         ? ` • Unsupported Claims Removed: ${verAudit.unsupportedClaimsRemoved}`
         : ''
-    }`
+    }${chunkMeta}`
   );
   banner.appendChild(modelMetaLine);
+
+  if (responseData.chunking && responseData.chunking.partialResult) {
+    const partialBox = createEl(
+      'div',
+      'partial-warning-box',
+      responseData.chunking.warning ||
+        `Partial result: ${responseData.chunking.failedChunks} of ${responseData.chunking.totalChunks} chunks failed after retry.`
+    );
+    banner.appendChild(partialBox);
+  }
 
   // Display associated website title, URL, and saved timestamp (especially for restored results)
   const associatedTitle =
@@ -1443,12 +1465,57 @@ async function executePolicyAnalysis(policyText, pageMetadata, sourceType) {
 
   if (policyText.length > MAX_POLICY_CHARS) {
     setFeedback(
-      'Policy Text Exceeds 60,000 Characters',
-      `The submitted text is ${policyText.length.toLocaleString()} characters, exceeding the 60,000-character limit. Please trim the text before submitting.`,
+      'Policy Text Exceeds 180,000 Characters',
+      `The submitted text is ${policyText.length.toLocaleString()} characters, exceeding the 180,000-character limit. Please trim the text before submitting.`,
       'warning'
     );
     return;
   }
+
+  const requestId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `pl-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+  const stopProgressPolling = () => {
+    if (progressPollInterval) {
+      clearInterval(progressPollInterval);
+      progressPollInterval = null;
+    }
+    if (chunkProgressBar) {
+      chunkProgressBar.classList.add('hidden');
+    }
+    if (chunkProgressFill) {
+      chunkProgressFill.style.width = '0%';
+    }
+  };
+
+  const startProgressPolling = () => {
+    stopProgressPolling();
+    progressPollInterval = setInterval(async () => {
+      try {
+        const progRes = await fetch(`${PROGRESS_ENDPOINT_BASE}/${encodeURIComponent(requestId)}`);
+        if (!progRes.ok) {
+          return;
+        }
+        const progJson = await progRes.json();
+        const p = progJson && progJson.data;
+        if (!p) {
+          return;
+        }
+        if (p.message && feedbackMessage) {
+          feedbackMessage.textContent = p.message;
+        }
+        if (p.chunked && p.totalChunks > 0 && chunkProgressBar && chunkProgressFill) {
+          chunkProgressBar.classList.remove('hidden');
+          const pct = Math.min(100, Math.round((p.currentChunk / p.totalChunks) * 100));
+          chunkProgressFill.style.width = `${pct}%`;
+        }
+      } catch (_err) {
+        // Ignore transient polling errors while analysis is in flight
+      }
+    }, PROGRESS_POLL_INTERVAL_MS);
+  };
 
   const previousRenderedBeforeRun = activeRenderedEntry;
   const promptVersion = getSelectedPromptVersion();
@@ -1475,6 +1542,7 @@ async function executePolicyAnalysis(policyText, pageMetadata, sourceType) {
     'info'
   );
   await updateRuntimeSessionState('in_progress', promptVersion, pageMetadata);
+  startProgressPolling();
 
   const abortController = new AbortController();
   const timeoutId = setTimeout(() => abortController.abort(), CLIENT_TIMEOUT_MS);
@@ -1490,6 +1558,7 @@ async function executePolicyAnalysis(policyText, pageMetadata, sourceType) {
         policyText,
         promptVersion,
         provider: selectedProvider,
+        requestId,
         pageMetadata: {
           title: pageMetadata.title || 'Privacy Policy',
           url: pageMetadata.url || 'https://localhost/manual-input'
@@ -1573,7 +1642,7 @@ async function executePolicyAnalysis(policyText, pageMetadata, sourceType) {
     if (abortController.signal.aborted || err.name === 'AbortError') {
       setFeedback(
         'Client Request Timed Out',
-        'The analysis request took longer than 4 minutes and was cancelled. Please try again.',
+        'The analysis request took longer than 10 minutes and was cancelled. Please try again.',
         'error'
       );
     } else {
@@ -1587,6 +1656,7 @@ async function executePolicyAnalysis(policyText, pageMetadata, sourceType) {
     }
   } finally {
     clearTimeout(timeoutId);
+    stopProgressPolling();
     setLoadingState(false);
   }
 }

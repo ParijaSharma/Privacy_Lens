@@ -177,3 +177,24 @@
    - Verified via the 14-test automated storage & history test suite and manual end-to-end verification in Google Chrome.
 
 
+---
+
+## Phase 7: Automatic Policy Chunking, Progress Polling & Whole-Policy V3 Verification
+
+**Date:** 2026-11-29  
+**Status:** Completed & Verified (Unit, Integration & Mocked-LLM Suites)
+
+### Completed Tasks
+1. **Token-Aware Policy Chunker (`server/src/services/prompt/policy-chunker.js`):**
+   - Implemented `splitPolicyIntoChunks` with a zero-overhead short-policy fast path (`<= 12,000` chars), `10,500`-char target / `12,000`-char max chunks, `500`-char boundary overlap, and natural paragraph/sentence boundary splitting while preserving `num_ctx: 8192` in `OllamaProvider`.
+   - Implemented `deduplicateItems`, `reconcileMissingInformation`, `mergeChunkAnalyses`, and `buildWholePolicyGroundingContext`.
+2. **Multi-Chunk V1/V2/V3 Orchestration (`server/src/services/prompt/prompt-runner.js`):**
+   - Updated `runPromptAnalysis` to route short policies through the unchanged single-pass pipeline and long policies through multi-chunk orchestration with per-chunk retry (`maxChunkRetries: 1`), partial-result safeguards, and whole-policy V3 Stage 4 grounding verification (same underlying model).
+3. **Backend Route & Live Progress Endpoint (`server/src/routes/analyze.routes.js`):**
+   - Raised `MAX_POLICY_TEXT_LENGTH` to `180,000` chars and `ROUTE_SOCKET_TIMEOUT_MS` to `600,000` ms (`600` seconds).
+   - Added `GET /api/analyze/progress/:requestId` backed by an in-memory TTL progress store.
+4. **Chrome Extension Updates (`extension/`):**
+   - Raised `MAX_EXTRACTION_LENGTH` to `178,000` (`extractor.js`) and `MAX_POLICY_CHARS` / `CLIENT_TIMEOUT_MS` to `180,000` / `600,000` ms (`popup.js`, `popup.html`).
+   - Added `requestId` generation, live `GET /api/analyze/progress/:requestId` polling (`Chunk X of N` + progress bar), partial-result warning banner, and persistent `chunking` metadata in `storage-manager.js`.
+5. **Automated Test Suites (`server/tests/`):**
+   - Added `server/tests/policy-chunker.test.js` (`11/11` passing: 7 unit tests + 4 mocked-LLM orchestration tests) and `server/tests/storage-manager.test.js` (`14/14` passing).

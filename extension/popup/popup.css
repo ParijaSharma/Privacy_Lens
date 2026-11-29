@@ -1101,3 +1101,31 @@ body {
   border-top: 1px solid var(--slate-200);
   background: var(--white);
 }
+
+/* Chunk Progress Bar & Partial Result Warning */
+.chunk-progress-bar {
+  width: 100%;
+  height: 6px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.chunk-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: #2563eb;
+  transition: width 0.25s ease;
+}
+
+.partial-warning-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 11.5px;
+  line-height: 1.4;
+}

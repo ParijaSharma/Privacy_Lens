@@ -285,6 +285,7 @@
         totalTokens: null
       },
       stages: Array.isArray(responseData.stages) ? responseData.stages : [],
+      chunking: responseData.chunking || null,
       rawText: typeof responseData.rawText === 'string' ? responseData.rawText : null,
       analysis: responseData.analysis
     };

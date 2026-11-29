@@ -155,13 +155,13 @@
         <div id="manual-panel" class="manual-panel hidden">
           <div class="manual-header-row">
             <label for="manual-policy-input" class="manual-label">Paste Privacy Policy or Terms Text</label>
-            <span id="manual-char-count" class="char-counter">0 / 60,000 chars (min 40)</span>
+            <span id="manual-char-count" class="char-counter">0 / 180,000 chars (min 40)</span>
           </div>
           <textarea
             id="manual-policy-input"
             class="manual-textarea"
             rows="5"
-            placeholder="Paste privacy policy text here (40 to 60,000 characters)..."
+            placeholder="Paste privacy policy text here (40 to 180,000 characters)..."
           ></textarea>
           <div class="manual-actions-row">
             <button id="analyze-manual-btn" class="btn btn-primary btn-sm" type="button">
@@ -209,6 +209,9 @@
         <p id="feedback-message" class="feedback-message">
           Select a prompt version (V1, V2, or V3) and click "Analyze Current Page" or "Manual Paste".
         </p>
+        <div id="chunk-progress-bar" class="chunk-progress-bar hidden" aria-hidden="true">
+          <div id="chunk-progress-fill" class="chunk-progress-fill"></div>
+        </div>
         <ul id="stage-timeline" class="stage-timeline hidden"></ul>
         <pre id="feedback-details" class="feedback-details hidden"></pre>
       </section>

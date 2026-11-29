@@ -32,15 +32,20 @@ PrivacyLens follows a modular, local-first separation between the **Chrome Exten
 |  | Routes:                          |  | Middleware:                       |  |
 |  |  - GET  /api/health              |  |  - Helmet, Origin-Restricted CORS |  |
 |  |  - POST /api/analyze             |  |  - IP Rate Limiter (15 / 10 min)  |  |
-|  +-----------------+----------------+  |  - Zod Request & Env Validation   |  |
-|                    |                   +-----------------------------------+  |
+|  |  - GET  /api/analyze/progress/:id|  |  - Zod Validation (180k chars,600s|  |
+|  +-----------------+----------------+  +-----------------------------------+  |
+|                    |                                                          |
 |                    v                                                          |
 |  +-------------------------------------------------------------------------+  |
-|  |            Prompt Orchestration Engine (prompt-runner.js)               |  |
+|  |  Prompt Orchestration & Policy Chunker (prompt-runner.js +              |  |
+|  |  policy-chunker.js)                                                     |  |
+|  |  - Short-Policy Fast Path (<= 12,000 chars): 1 chunk, zero overhead     |  |
+|  |  - Long-Policy Chunker (> 12,000 chars): 10.5k-12k chunks, 500 overlap  |  |
+|  |  - Cross-Chunk Deduplication & Global Missing-Info Reconciliation       |  |
 |  |  - V1: 1-Call Baseline + Deterministic Normalizer                       |  |
 |  |  - V2: 3-Call Chained Pipeline (Stage 1 -> Stage 2 -> Stage 3)          |  |
-|  |  - V3: 4-Call Verified Pipeline (Stages 1-3 + Stage 4 Grounding Auditor)|  |
-|  |  - Strict Stage & Unified Output Validation via Zod (schemas.js)        |  |
+|  |  - V3: Whole-Policy Stage 4 Grounding Auditor (same underlying model)   |  |
+|  |  - Retry & Partial-Result Safeguards + Zod Schema Validation            |  |
 |  +-----------------+-----------------------------------+-------------------+  |
 |                    | Default ("ollama")                | Manual ("gemini")    |
 |                    v                                   v                      |
@@ -60,7 +65,7 @@ PrivacyLens follows a modular, local-first separation between the **Chrome Exten
 - **Manifest V3 (`manifest.json`):** Version `0.2.0`, requesting minimal permissions (`activeTab`, `scripting`, `storage`) and `host_permissions: ["http://localhost:3000/*"]` (no `<all_urls>`). Webpage access occurs solely after explicit user invocation.
 - **Popup Interface (`popup/popup.html`, `popup.css`, `popup.js`):** Displays backend and local Ollama readiness (`GET /api/health`), allows selecting inference provider (`ollama` default or manual `gemini` fallback) and prompt architecture (`v1`, `v2`, `v3`), triggers DOM extraction or manual policy paste, and renders all 9 structured analysis sections safely via `document.createElement` + `textContent` (zero `innerHTML`).
 - **Persistent Result & History Manager (`popup/storage-manager.js`):** Persists completed analyses in `chrome.storage.local` (`privacylens_analysis_history`), normalizes URLs (`normalizeUrlKey`), automatically restores saved results on popup reopen/tab switch without redundant AI calls, and enforces a 20-entry local history cap with individual delete, confirmed Clear All, and quota recovery.
-- **Content Extractor (`content/extractor.js`):** Injected on-demand via `chrome.scripting.executeScript` to extract readable policy text (`80–58,000` chars), prioritizing `<article>`, `<main>`, and policy containers while stripping navigation, footer, script, style, and cookie-banner clutter.
+- **Content Extractor (`content/extractor.js`):** Injected on-demand via `chrome.scripting.executeScript` to extract readable policy text (`80–178,000` chars), prioritizing `<article>`, `<main>`, and policy containers while stripping navigation, footer, script, style, and cookie-banner clutter.
 - **Background Service Worker (`background/service-worker.js`):** Initializes `chrome.storage.local` keys and responds to runtime storage summary messages.
 
 ### 2.2 Backend Server (`server/`)
@@ -68,10 +73,11 @@ PrivacyLens follows a modular, local-first separation between the **Chrome Exten
 - **Express Application (`src/app.js` & `src/server.js`):** Configures `helmet` security headers, origin-restricted `cors` for local development and `chrome-extension://` origins, JSON body parsing (`1mb` limit), and centralized error handling.
 - **Routes (`src/routes/health.routes.js`, `src/routes/analyze.routes.js`):**
   - `GET /api/health`: Returns server status, default provider (`ollama`), live Ollama daemon reachability, `qwen2.5:3b` model availability, and boolean configuration flags.
-  - `POST /api/analyze`: Validates incoming policy analysis requests with `zod`, enforces an in-memory IP rate limit (`15` requests per `10` minutes), invokes the V1/V2/V3 prompt runner, and returns the validated `PrivacyLensUnifiedAnalysis` payload and stage telemetry.
-- **Prompt Orchestration & Validation (`src/services/prompt/prompt-runner.js`, `schemas.js`):**
-  - Loads unmodified prompt templates from `prompts/versions/baseline-v1.md`, `chained-v2.md`, and `verified-v3.md`.
-  - Executes **V1** (`1` call + deterministic normalizer), **V2** (`3` sequential calls), and **V3** (`4` sequential calls with Stage 4 Independent Accuracy & Grounding Auditor) and validates every stage output against strict Zod schemas.
+  - `POST /api/analyze`: Validates incoming policy analysis requests (`40–180,000` chars) with `zod`, enforces an in-memory IP rate limit (`15` requests per `10` minutes), sets a `600`-second route timeout, invokes the V1/V2/V3 prompt runner (with optional `requestId` progress tracking), and returns the validated `PrivacyLensUnifiedAnalysis` payload, stage telemetry, and `chunking` metadata.
+  - `GET /api/analyze/progress/:requestId`: Returns live chunk and stage progress (`Chunk X of N`) for active or recently completed requests.
+- **Prompt Orchestration, Chunking & Validation (`src/services/prompt/policy-chunker.js`, `prompt-runner.js`, `schemas.js`):**
+  - Preserves the `num_ctx: 8192` Ollama context window while supporting policies up to `180,000` characters via token-aware splitting (`10,500`-char target, `12,000`-char max, `500`-char boundary overlap) and a zero-overhead short-policy fast path (`<= 12,000` chars).
+  - Performs cross-chunk deduplication, global missing-information reconciliation, chunk retry (`1` retry) with partial-result safeguards, and whole-policy V3 Stage 4 grounding verification using the same underlying model.
 - **Provider-Independent AI Layer (`src/services/ai/`):**
   - `provider-interface.js`: Abstract base class (`BaseAIProvider`) defining a uniform contract across LLMs.
   - `ollama.provider.js`: Primary local-first adapter communicating with `POST http://localhost:11434/api/chat` (`qwen2.5:3b`, `num_ctx: 8192`) with strict loopback-only URL validation.

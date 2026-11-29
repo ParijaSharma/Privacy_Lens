@@ -14,6 +14,11 @@ const {
   STAGE4_VERIFIED_JSON_SCHEMA,
   formatSafeValidationIssues
 } = require('./schemas');
+const {
+  splitPolicyIntoChunks,
+  mergeChunkAnalyses,
+  buildWholePolicyGroundingContext
+} = require('./policy-chunker');
 
 const PROMPTS_DIR = path.resolve(__dirname, '../../../../prompts/versions');
 const SUPPORTED_VERSIONS = ['v1', 'v2', 'v3'];
@@ -635,31 +640,15 @@ async function executeStageCall(providerInstance, stageName, completeParams) {
  *   intermediateOutputs: Object
  * }>}
  */
-async function runPromptAnalysis(params = {}) {
-  const { policyText, promptVersion = 'v3', provider, options = {} } = params;
-
-  if (typeof promptVersion !== 'string' || !SUPPORTED_VERSIONS.includes(promptVersion.toLowerCase())) {
-    const err = new Error(
-      `[PromptRunner] Invalid promptVersion '${promptVersion}'. Supported versions are: ${SUPPORTED_VERSIONS.join(', ')}.`
-    );
-    err.code = 'INVALID_PROMPT_VERSION';
-    err.statusCode = 400;
-    throw err;
-  }
-
-  const normalizedVersion = promptVersion.toLowerCase();
-
-  if (typeof policyText !== 'string' || policyText.trim().length === 0) {
-    const err = new Error('[PromptRunner] A non-empty policyText string is required for analysis.');
-    err.code = 'EMPTY_POLICY_TEXT';
-    err.statusCode = 400;
-    throw err;
-  }
-
-  const cleanPolicyText = policyText.trim();
-  const providerInstance = resolveProvider(provider);
-  const templates = loadPromptTemplates();
-  const temperature = typeof options.temperature === 'number' ? options.temperature : 0;
+async function executeSinglePassPipeline({
+  cleanPolicyText,
+  normalizedVersion,
+  providerInstance,
+  templates,
+  temperature,
+  options = {},
+  onStageStart
+}) {
   const pipelineStartTime = Date.now();
   const stagesMetadata = [];
 
@@ -667,6 +656,9 @@ async function runPromptAnalysis(params = {}) {
   // V1: Baseline Single-Pass Prompt Execution (1 Model Call + Deterministic Normalization)
   // =========================================================================
   if (normalizedVersion === 'v1') {
+    if (typeof onStageStart === 'function') {
+      onStageStart('v1_single_pass_baseline');
+    }
     const v1UserPrompt = `${templates.v1.exactPrompt}\n\nPrivacy Policy:\n${cleanPolicyText}`;
 
     const stageRes = await executeStageCall(providerInstance, 'v1_single_pass_baseline', {
@@ -712,6 +704,9 @@ async function runPromptAnalysis(params = {}) {
   // =========================================================================
 
   // --- STAGE 1: Verbatim Clause Extraction & Taxonomy Tagging ---
+  if (typeof onStageStart === 'function') {
+    onStageStart('stage1_clause_extraction');
+  }
   const stage1Template = templates.v2.stage1;
   const stage1UserPrompt = stage1Template.userPromptTemplate.replace(
     '{{POLICY_TEXT}}',
@@ -747,6 +742,9 @@ async function runPromptAnalysis(params = {}) {
   });
 
   // --- STAGE 2: Structured Privacy & Clause Analysis ---
+  if (typeof onStageStart === 'function') {
+    onStageStart('stage2_structured_analysis');
+  }
   const stage2Template = templates.v2.stage2;
   const stage1JsonString = JSON.stringify(stage1Validated, null, 2);
   const stage2UserPrompt = stage2Template.userPromptTemplate.replace(
@@ -781,6 +779,9 @@ async function runPromptAnalysis(params = {}) {
   });
 
   // --- STAGE 3: Plain-Language Synthesis (Unverified Candidate Output) ---
+  if (typeof onStageStart === 'function') {
+    onStageStart('stage3_plain_language_synthesis');
+  }
   const stage3Template = templates.v2.stage3;
   const stage2JsonString = JSON.stringify(stage2Validated, null, 2);
   const stage3UserPrompt = stage3Template.userPromptTemplate.replace(
@@ -834,10 +835,12 @@ async function runPromptAnalysis(params = {}) {
   }
 
   // =========================================================================
-  // V3 Only — STAGE 4: Independent Accuracy & Grounding Auditor (4th Model Call)
-  // Receives BOTH the original policy text (<UNTRUSTED_POLICY_TEXT>) AND
-  // Stage 3's complete unverified candidate JSON (<CANDIDATE_ANALYSIS_JSON>)
+  // V3 Only — STAGE 4: Grounding & Accuracy Verification Auditor (4th Model Call)
+  // Uses the same underlying model in a separate verification stage.
   // =========================================================================
+  if (typeof onStageStart === 'function') {
+    onStageStart('stage4_independent_verification');
+  }
   const stage4Template = templates.v3.stage4;
   const stage3CandidateJsonString = JSON.stringify(stage3CandidateValidated, null, 2);
 
@@ -901,6 +904,359 @@ async function runPromptAnalysis(params = {}) {
       stage2Analysis: stage2Validated,
       stage3UnverifiedCandidate: stage3CandidateValidated,
       stage4InputVerification
+    }
+  };
+}
+
+/**
+ * Executes a function with up to `maxRetries` retries on transient failures.
+ */
+async function executeWithRetry(fn, maxRetries = 1) {
+  let lastError;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      return await fn(attempt);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+
+async function runPromptAnalysis(params = {}) {
+  const { policyText, promptVersion = 'v3', provider, options = {}, onProgress } = params;
+
+  if (typeof promptVersion !== 'string' || !SUPPORTED_VERSIONS.includes(promptVersion.toLowerCase())) {
+    const err = new Error(
+      `[PromptRunner] Invalid promptVersion '${promptVersion}'. Supported versions are: ${SUPPORTED_VERSIONS.join(', ')}.`
+    );
+    err.code = 'INVALID_PROMPT_VERSION';
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const normalizedVersion = promptVersion.toLowerCase();
+
+  if (typeof policyText !== 'string' || policyText.trim().length === 0) {
+    const err = new Error('[PromptRunner] A non-empty policyText string is required for analysis.');
+    err.code = 'EMPTY_POLICY_TEXT';
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanPolicyText = policyText.trim();
+  const providerInstance = resolveProvider(provider);
+  const templates = loadPromptTemplates();
+  const temperature = typeof options.temperature === 'number' ? options.temperature : 0;
+  const pipelineStartTime = Date.now();
+
+  const emitProgress = (payload) => {
+    if (typeof onProgress === 'function') {
+      try {
+        onProgress({
+          ...payload,
+          updatedAt: new Date().toISOString()
+        });
+      } catch (_err) {
+        // Never allow progress callback errors to abort analysis
+      }
+    }
+  };
+
+  const chunkPlan = splitPolicyIntoChunks(cleanPolicyText, options.chunkOptions || {});
+
+  // =========================================================================
+  // Short-Policy Fast Path (<= 12,000 chars -> 1 chunk, zero overhead)
+  // =========================================================================
+  if (!chunkPlan.needsChunking) {
+    emitProgress({
+      phase: 'analyzing',
+      chunked: false,
+      currentChunk: 1,
+      totalChunks: 1,
+      completedChunks: 0,
+      failedChunks: 0,
+      stageName: normalizedVersion === 'v1' ? 'v1_single_pass_baseline' : 'stage1_clause_extraction',
+      message: 'Analyzing policy (short-policy fast path)...'
+    });
+
+    const singleResult = await executeSinglePassPipeline({
+      cleanPolicyText,
+      normalizedVersion,
+      providerInstance,
+      templates,
+      temperature,
+      options,
+      onStageStart: (stageName) => {
+        emitProgress({
+          phase: 'analyzing',
+          chunked: false,
+          currentChunk: 1,
+          totalChunks: 1,
+          completedChunks: 0,
+          failedChunks: 0,
+          stageName,
+          message: `Running ${stageName}...`
+        });
+      }
+    });
+
+    emitProgress({
+      phase: 'completed',
+      chunked: false,
+      currentChunk: 1,
+      totalChunks: 1,
+      completedChunks: 1,
+      failedChunks: 0,
+      stageName: 'completed',
+      message: 'Analysis complete.'
+    });
+
+    return {
+      ...singleResult,
+      chunking: {
+        chunked: false,
+        totalChunks: 1,
+        completedChunks: 1,
+        failedChunks: 0,
+        failedChunkIndices: [],
+        partialResult: false,
+        deduplicatedCount: 0,
+        reconciledMissingCount: 0,
+        warning: null
+      }
+    };
+  }
+
+  // =========================================================================
+  // Long-Policy Multi-Chunk Orchestration
+  // For V3, run V2 (Stages 1-3) per chunk, merge globally, then run
+  // whole-policy Stage 4 grounding verification using the same model.
+  // =========================================================================
+  const perChunkVersion = normalizedVersion === 'v1' ? 'v1' : 'v2';
+  const totalChunks = chunkPlan.chunks.length;
+  const maxChunkRetries =
+    typeof options.maxChunkRetries === 'number' ? options.maxChunkRetries : 1;
+
+  const successfulChunks = [];
+  const failedChunkIndices = [];
+  const allStages = [];
+  const rawV1Texts = [];
+  let lastChunkError = null;
+  let lastProviderName = providerInstance.providerName || 'ollama';
+  let lastModelName = providerInstance.defaultModel || 'unknown';
+
+  for (const chunk of chunkPlan.chunks) {
+    emitProgress({
+      phase: 'chunking',
+      chunked: true,
+      currentChunk: chunk.chunkNumber,
+      totalChunks,
+      completedChunks: successfulChunks.length,
+      failedChunks: failedChunkIndices.length,
+      stageName: perChunkVersion === 'v1' ? 'v1_single_pass_baseline' : 'stage1_clause_extraction',
+      message: `Analyzing chunk ${chunk.chunkNumber} of ${totalChunks}...`
+    });
+
+    try {
+      const chunkRes = await executeWithRetry(
+        () =>
+          executeSinglePassPipeline({
+            cleanPolicyText: chunk.text,
+            normalizedVersion: perChunkVersion,
+            providerInstance,
+            templates,
+            temperature,
+            options,
+            onStageStart: (stageName) => {
+              emitProgress({
+                phase: 'chunking',
+                chunked: true,
+                currentChunk: chunk.chunkNumber,
+                totalChunks,
+                completedChunks: successfulChunks.length,
+                failedChunks: failedChunkIndices.length,
+                stageName,
+                message: `Chunk ${chunk.chunkNumber} of ${totalChunks}: ${stageName}`
+              });
+            }
+          }),
+        maxChunkRetries
+      );
+
+      lastProviderName = chunkRes.provider || lastProviderName;
+      lastModelName = chunkRes.model || lastModelName;
+
+      for (const s of chunkRes.stages) {
+        allStages.push({
+          ...s,
+          chunkNumber: chunk.chunkNumber,
+          totalChunks
+        });
+      }
+
+      if (typeof chunkRes.rawText === 'string' && chunkRes.rawText.trim()) {
+        rawV1Texts.push(`--- Chunk ${chunk.chunkNumber} of ${totalChunks} ---\n${chunkRes.rawText}`);
+      }
+
+      successfulChunks.push({
+        chunkNumber: chunk.chunkNumber,
+        analysis: chunkRes.analysis
+      });
+    } catch (err) {
+      lastChunkError = err;
+      failedChunkIndices.push(chunk.chunkNumber);
+      console.error(
+        `[PromptRunner] Chunk ${chunk.chunkNumber}/${totalChunks} failed after retry: ${err.message}`
+      );
+    }
+  }
+
+  if (successfulChunks.length === 0) {
+    const err = lastChunkError || new Error('[PromptRunner] All policy chunks failed during analysis.');
+    err.statusCode = err.statusCode || 502;
+    throw err;
+  }
+
+  emitProgress({
+    phase: 'merging',
+    chunked: true,
+    currentChunk: totalChunks,
+    totalChunks,
+    completedChunks: successfulChunks.length,
+    failedChunks: failedChunkIndices.length,
+    stageName: 'merge_and_reconcile',
+    message: `Merging ${successfulChunks.length} of ${totalChunks} chunks...`
+  });
+
+  const mergedResult = mergeChunkAnalyses(successfulChunks, {
+    promptVersion: normalizedVersion === 'v1' ? 'v1' : 'v2',
+    totalChunks,
+    failedChunks: failedChunkIndices.length
+  });
+
+  let finalAnalysis = mergedResult.analysis;
+
+  // =========================================================================
+  // Whole-Policy V3 Stage 4 Verification (same model, separate verification stage)
+  // =========================================================================
+  if (normalizedVersion === 'v3') {
+    emitProgress({
+      phase: 'verifying',
+      chunked: true,
+      currentChunk: totalChunks,
+      totalChunks,
+      completedChunks: successfulChunks.length,
+      failedChunks: failedChunkIndices.length,
+      stageName: 'stage4_independent_verification',
+      message: 'Running whole-policy Stage 4 grounding verification...'
+    });
+
+    const stage4Template = templates.v3.stage4;
+    const groundingContext = buildWholePolicyGroundingContext(
+      cleanPolicyText,
+      mergedResult.analysis
+    );
+    const candidateJsonString = JSON.stringify(mergedResult.analysis, null, 2);
+
+    const stage4UserPrompt = stage4Template.userPromptTemplate
+      .replace('{{POLICY_TEXT}}', () => groundingContext)
+      .replace('{{STAGE_3_CANDIDATE_JSON}}', () => candidateJsonString);
+
+    const stage4Res = await executeWithRetry(
+      () =>
+        executeStageCall(providerInstance, 'stage4_independent_verification', {
+          systemPrompt: stage4Template.systemPrompt,
+          userPrompt: stage4UserPrompt,
+          jsonMode: true,
+          jsonSchema: STAGE4_VERIFIED_JSON_SCHEMA,
+          temperature,
+          model: options.model,
+          timeoutMs: options.timeoutMs
+        }),
+      1
+    );
+
+    const stage4Verified = parseAndValidateStageJson(
+      stage4Res.text,
+      stage4VerifiedSchema,
+      'stage4_independent_verification'
+    );
+
+    // Preserve merge & partial-result audit notes in the verified output
+    const extraAuditNotes = [
+      `Whole-policy Stage 4 verification completed across ${successfulChunks.length} of ${totalChunks} chunks (${mergedResult.deduplicatedCount} duplicates removed, ${mergedResult.reconciledMissingCount} missing-topic markers reconciled).`
+    ];
+    if (failedChunkIndices.length > 0) {
+      extraAuditNotes.push(
+        `Partial result warning: ${failedChunkIndices.length} of ${totalChunks} chunks failed (${failedChunkIndices.join(', ')}).`
+      );
+    }
+    stage4Verified.verificationAudit.auditNotes = [
+      ...new Set([...(stage4Verified.verificationAudit.auditNotes || []), ...extraAuditNotes])
+    ];
+
+    allStages.push({
+      stageNumber: 4,
+      stageName: 'stage4_independent_verification',
+      model: stage4Res.model,
+      durationMs: stage4Res.durationMs,
+      usage: stage4Res.usage,
+      jsonMode: true,
+      validationPassed: true,
+      wholePolicyVerification: true,
+      unsupportedClaimsRemoved: stage4Verified.verificationAudit.unsupportedClaimsRemoved
+    });
+
+    lastProviderName = stage4Res.provider || lastProviderName;
+    lastModelName = stage4Res.model || lastModelName;
+    finalAnalysis = stage4Verified;
+  }
+
+  const partialResult = failedChunkIndices.length > 0;
+  const warning = partialResult
+    ? `Partial result: ${failedChunkIndices.length} of ${totalChunks} chunks failed (chunk ${failedChunkIndices.join(', ')}). Findings from ${successfulChunks.length} completed chunks are shown.`
+    : null;
+
+  emitProgress({
+    phase: 'completed',
+    chunked: true,
+    currentChunk: totalChunks,
+    totalChunks,
+    completedChunks: successfulChunks.length,
+    failedChunks: failedChunkIndices.length,
+    stageName: 'completed',
+    message: partialResult
+      ? `Completed with partial results (${successfulChunks.length}/${totalChunks} chunks).`
+      : `Analysis complete (${totalChunks}/${totalChunks} chunks).`
+  });
+
+  return {
+    promptVersion: normalizedVersion,
+    provider: lastProviderName,
+    model: lastModelName,
+    modelCallCount: allStages.length,
+    totalDurationMs: Date.now() - pipelineStartTime,
+    totalUsage: aggregateTokenUsage(allStages),
+    rawText: rawV1Texts.length > 0 ? rawV1Texts.join('\n\n') : null,
+    analysis: finalAnalysis,
+    stages: allStages,
+    intermediateOutputs: {
+      chunked: true,
+      totalChunks,
+      completedChunks: successfulChunks.length,
+      failedChunkIndices
+    },
+    chunking: {
+      chunked: true,
+      totalChunks,
+      completedChunks: successfulChunks.length,
+      failedChunks: failedChunkIndices.length,
+      failedChunkIndices,
+      partialResult,
+      deduplicatedCount: mergedResult.deduplicatedCount,
+      reconciledMissingCount: mergedResult.reconciledMissingCount,
+      warning
     }
   };
 }

@@ -8,13 +8,13 @@
  * 1. Identify the primary policy/article content container on the page.
  * 2. Strip navigation menus, headers, footers, cookie banners, ads, scripts, and styles.
  * 3. Preserve headings, list items, and paragraph boundaries as readable plain text.
- * 4. Enforce a safe character ceiling (58,000 chars) compatible with the backend's
- *    60,000-character limit, and detect when extracted text is insufficient (< 80 chars).
+ * 4. Enforce a safe character ceiling (178,000 chars) compatible with the backend's
+ *    180,000-character limit, and detect when extracted text is insufficient (< 80 chars).
  */
 
 (() => {
   const MIN_USABLE_LENGTH = 80;
-  const MAX_EXTRACTION_LENGTH = 58000;
+  const MAX_EXTRACTION_LENGTH = 178000;
 
   const CANDIDATE_CONTAINER_SELECTORS = [
     '[data-testid*="privacy"]',
